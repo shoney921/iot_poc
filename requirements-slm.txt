@@ -1,0 +1,3 @@
+# SLM engine dependencies
+-r requirements.txt
+llama-cpp-python>=0.2.0

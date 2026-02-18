@@ -1,0 +1,5 @@
+# Vector / Hybrid engine dependencies
+-r requirements.txt
+sentence-transformers>=3.0.0
+faiss-cpu>=1.7.0
+onnxruntime>=1.17.0

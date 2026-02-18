@@ -1,0 +1,2 @@
+# Common dependencies
+kiwipiepy>=0.20.0
