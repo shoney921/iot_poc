@@ -69,7 +69,7 @@
       "aliases": ["선풍기", "거실 팬"],
       "location": "거실",
       "device_type": "fan",
-      "actions": ["on", "off", "up", "down"],
+      "actions": ["on", "off", "up", "down", "set"],
       "description": "거실 스탠드 선풍기, 풍속 조절 가능"
     },
     {

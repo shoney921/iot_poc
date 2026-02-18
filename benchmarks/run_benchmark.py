@@ -79,6 +79,7 @@ class EngineResult:
     informal_accuracy: float = 0.0
     edge_accuracy: float = 0.0
     details: list[TestResult] = field(default_factory=list)
+    category_results: dict[str, float] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -159,10 +160,9 @@ def evaluate_engine(engine: BaseEngine, test_cases: list[TestCase]) -> EngineRes
     p95 = sorted_lat[min(p95_idx, len(sorted_lat) - 1)] if sorted_lat else 0
 
     # Per-category
-    categories = {"formal": [], "informal": [], "edge": []}
+    categories: dict[str, list[TestResult]] = {}
     for r in results:
-        if r.category in categories:
-            categories[r.category].append(r)
+        categories.setdefault(r.category, []).append(r)
 
     def cat_accuracy(cat_results: list[TestResult]) -> float:
         if not cat_results:
@@ -180,10 +180,11 @@ def evaluate_engine(engine: BaseEngine, test_cases: list[TestCase]) -> EngineRes
         p95_latency_ms=p95,
         max_latency_ms=max(latencies) if latencies else 0,
         memory_mb=memory_mb,
-        formal_accuracy=cat_accuracy(categories["formal"]),
-        informal_accuracy=cat_accuracy(categories["informal"]),
-        edge_accuracy=cat_accuracy(categories["edge"]),
+        formal_accuracy=cat_accuracy(categories.get("formal", [])),
+        informal_accuracy=cat_accuracy(categories.get("informal", [])),
+        edge_accuracy=cat_accuracy(categories.get("edge", [])),
         details=results,
+        category_results={cat: cat_accuracy(items) for cat, items in categories.items()},
     )
 
 
@@ -196,7 +197,6 @@ def print_comparison(results: list[EngineResult]) -> None:
     # Header
     header = (
         f"{'Engine':<25} {'Device%':>8} {'Action%':>8} {'Full%':>8} "
-        f"{'Formal%':>8} {'Inform%':>8} {'Edge%':>8} "
         f"{'Avg(ms)':>8} {'P95(ms)':>8} {'Mem(MB)':>8}"
     )
     print(header)
@@ -208,9 +208,6 @@ def print_comparison(results: list[EngineResult]) -> None:
             f"{r.device_accuracy * 100:>7.1f}% "
             f"{r.action_accuracy * 100:>7.1f}% "
             f"{r.full_accuracy * 100:>7.1f}% "
-            f"{r.formal_accuracy * 100:>7.1f}% "
-            f"{r.informal_accuracy * 100:>7.1f}% "
-            f"{r.edge_accuracy * 100:>7.1f}% "
             f"{r.avg_latency_ms:>7.2f} "
             f"{r.p95_latency_ms:>7.2f} "
             f"{r.memory_mb:>7.1f} "
@@ -219,20 +216,37 @@ def print_comparison(results: list[EngineResult]) -> None:
 
     print("=" * 100)
 
-    # Print mismatches for each engine
+    # Per-category breakdown
+    if results and results[0].category_results:
+        print("\n  Per-Category Accuracy:")
+        all_cats = sorted(set(
+            cat for r in results for cat in r.category_results
+        ))
+        cat_header = f"  {'Category':<20}"
+        for r in results:
+            cat_header += f" {r.engine_name:>18}"
+        print(cat_header)
+        print("  " + "-" * (20 + 19 * len(results)))
+        for cat in all_cats:
+            cat_row = f"  {cat:<20}"
+            for r in results:
+                acc = r.category_results.get(cat, 0)
+                cat_row += f" {acc * 100:>17.1f}%"
+            print(cat_row)
+        print()
+
+    # Print ALL mismatches for each engine
     for r in results:
         mismatches = [d for d in r.details if not d.full_correct]
         if mismatches:
             print(f"\n--- {r.engine_name}: {len(mismatches)} mismatches ---")
-            for m in mismatches[:10]:  # Show first 10
+            for m in mismatches:
                 print(
                     f"  [{m.category}] \"{m.text}\" "
                     f"→ expected=({m.expected_device}, {m.expected_action}) "
                     f"got=({m.predicted_device}, {m.predicted_action}) "
                     f"conf={m.confidence:.2f}"
                 )
-            if len(mismatches) > 10:
-                print(f"  ... and {len(mismatches) - 10} more")
 
 
 def save_results(results: list[EngineResult], output_dir: Path) -> Path:

@@ -64,6 +64,18 @@ ACTION_KEYWORDS: dict[str, tuple[str, dict]] = {
     "잠그": ("lock", {}),
     "잠갔": ("lock", {}),
     "잠궈": ("lock", {}),
+    # shorthand / loanwords
+    "오프": ("off", {}),
+    "가동": ("on", {}),
+    # implicit adjustments
+    "따뜻하게": ("up", {}),
+    "따뜻": ("up", {}),
+    "시원하게": ("on", {}),
+    # more shorthand
+    "강풍": ("up", {}),
+    "최대": ("up", {}),
+    "반으로": ("down", {}),
+    "채널": ("up", {}),
     # unlock  (door_lock context handled separately)
 }
 
@@ -75,6 +87,7 @@ CONTEXT_HINTS: dict[str, tuple[str, str]] = {
     "밝": ("light", "up"),  # "너무 밝아" → light down handled separately
     "춥": ("thermostat", "on"),
     "추워": ("thermostat", "on"),
+    "추운": ("thermostat", "on"),
     "덥": ("ac", "on"),
     "더워": ("ac", "on"),
     "시원": ("ac", "on"),
@@ -90,14 +103,33 @@ CONTEXT_HINTS: dict[str, tuple[str, str]] = {
     "무드": ("light", "on"),
     "노래": ("speaker", "on"),
     "음악": ("speaker", "on"),
-    "소리": ("speaker", "up"),    # device hint only, action decided by keywords
-    "볼륨": ("speaker", "up"),   # device hint only, action decided by keywords
+    "소리": ("tv", "up"),         # "소리" hints TV (most common audio device)
+    "볼륨": ("speaker", "up"),   # "볼륨" hints speaker
     "바람": ("fan", "on"),
     "세게": ("fan", "up"),  # "더 세게 틀어줘"
     "외출": ("door_lock", "lock"),
     "잠갔": ("door_lock", "lock"),
-    "볼": ("tv", "on"),  # "뭐 볼 거 없나"
+    "나가": ("door_lock", "lock"),
+    "볼": ("tv", "on"),
     "습도": ("humidifier", "set"),
+    # v2 implicit hints
+    "부셔": ("light", "down"),
+    "눈부": ("light", "down"),
+    "땀": ("ac", "on"),
+    "더워": ("ac", "on"),
+    "쾌적": ("ac", "on"),
+    "코가": ("humidifier", "on"),
+    "칼칼": ("humidifier", "on"),
+    "숨이": ("curtain", "on"),
+    "냄새": ("curtain", "on"),
+    "조용": ("tv", "down"),
+    "청소": ("robot_vacuum", "start"),
+    "배경음": ("speaker", "on"),
+    "강풍": ("ac", "up"),
+    "최대": ("speaker", "up"),
+    "반으로": ("light", "down"),
+    "때줘": ("thermostat", "on"),
+    "채널": ("tv", "up"),
 }
 
 # Location aliases → canonical location
@@ -110,6 +142,13 @@ LOCATION_ALIASES: dict[str, str] = {
     "화장실": "화장실",
     "욕실": "화장실",
     "현관": "현관",
+    "방": "침실",
+}
+
+# Short location aliases that can appear as substrings of other words
+# e.g. "방" inside "냉방", "난방" — should not be treated as location "침실"
+LOCATION_FALSE_POSITIVES: dict[str, list[str]] = {
+    "방": ["냉방", "난방"],
 }
 
 
@@ -152,7 +191,7 @@ class RuleEngine(BaseEngine):
         """Map device type to Korean keywords users might say."""
         mapping = {
             "light": ["불", "조명", "등", "라이트", "전등"],
-            "ac": ["에어컨", "냉방", "에어콘"],
+            "ac": ["에어컨", "냉방", "에어콘", "냉방기"],
             "thermostat": ["보일러", "난방", "히터", "온도"],
             "tv": ["TV", "티비", "텔레비전", "tv"],
             "fan": ["선풍기", "팬"],
@@ -160,7 +199,7 @@ class RuleEngine(BaseEngine):
             "curtain": ["커튼", "블라인드"],
             "humidifier": ["가습기", "습도"],
             "robot_vacuum": ["청소기", "로봇"],
-            "door_lock": ["도어락", "현관문", "잠금"],
+            "door_lock": ["도어락", "현관문", "잠금", "문"],
         }
         return mapping.get(dtype, [])
 
@@ -253,6 +292,20 @@ class RuleEngine(BaseEngine):
             if action == "lock" and "lock" not in device.actions:
                 action = "off"
 
+        # Step 9: Suppress results that are too ambiguous
+        # Single word with no action → not actionable
+        if device and action is None and len(text.split()) <= 1:
+            device = None
+        # If location was explicitly mentioned but device not found → suppress entirely
+        location_check = self._extract_location(text)
+        if device is None and location_check is not None:
+            action = None
+        # Pronoun references without device → suppress action too
+        if device is None and action is not None:
+            pronouns = ["그거", "이거", "저거", "그것", "이것", "저것"]
+            if any(p in text for p in pronouns):
+                action = None
+
         # Calculate confidence
         confidence = self._calc_confidence(device, action, alias_confidence)
 
@@ -279,9 +332,30 @@ class RuleEngine(BaseEngine):
                     best_len = len(alias)
                     confidence = min(1.0, len(alias) / max(len(text), 1) + 0.5)
 
+        # Verify location consistency: if a location is mentioned but device
+        # is at a different location, the match is invalid
+        location = self._extract_location(text)
+        if location == "__unknown__":
+            return None, 0.0
+        if best_device and location and best_device.location != location:
+            # Check if there's a device of the same type at the specified location
+            same_type = self._registry.find_by_type(best_device.device_type)
+            if len(same_type) == 1:
+                # Centralized device (e.g., thermostat) — keep it regardless
+                pass
+            else:
+                found = False
+                for d in same_type:
+                    if d.location == location:
+                        best_device = d
+                        found = True
+                        break
+                if not found:
+                    # Location exists but no device of this type there
+                    return None, 0.0
+
         # Also try matching location + device_type keyword combos
         if best_device is None:
-            location = self._extract_location(text)
             dtype_device = self._match_by_type_keyword(text, location)
             if dtype_device:
                 best_device = dtype_device
@@ -292,7 +366,14 @@ class RuleEngine(BaseEngine):
     def _extract_location(self, text: str) -> str | None:
         for alias, canonical in LOCATION_ALIASES.items():
             if alias in text:
+                # Check for false positives (e.g. "방" inside "냉방")
+                if alias in LOCATION_FALSE_POSITIVES:
+                    if any(fp in text for fp in LOCATION_FALSE_POSITIVES[alias]):
+                        continue
                 return canonical
+        # Detect unknown locations (e.g. "2층", "3층")
+        if re.search(r"\d+층", text):
+            return "__unknown__"
         return None
 
     def _match_by_type_keyword(self, text: str, location: str | None) -> Device | None:
@@ -303,7 +384,13 @@ class RuleEngine(BaseEngine):
                     for d in devices:
                         if d.location == location:
                             return d
-                # If no location match or no location specified, return first
+                    # Centralized device: if only one exists, return it regardless
+                    # (e.g., thermostat controls the whole house)
+                    if len(devices) == 1:
+                        return devices[0]
+                    # Location specified but no device at that location → not found
+                    return None
+                # No location specified → return first (default)
                 if devices:
                     return devices[0]
         return None
@@ -365,8 +452,18 @@ class RuleEngine(BaseEngine):
         if re.search(r"\d+\s*으로", text):
             return "set", {}
 
-        # "온도 좀" without explicit action → down (implied "lower it")
+        # Shorthand loanwords: "온"/"오프" (but NOT inside "온도")
+        words = text.split()
+        for w in words:
+            if w == "온" and "온도" not in text:
+                return "on", {}
+
+        # "온도 좀" — context dependent:
+        # if "추" in text → up (too cold, raise temp)
+        # otherwise → down (implied "lower it")
         if "온도" in text and "좀" in text:
+            if any(kw in text for kw in ["추", "추운", "춥"]):
+                return "up", {}
             return "down", {}
 
         # If we have a device but no action, "좀" implies "on" (e.g., "거실 전등 좀")

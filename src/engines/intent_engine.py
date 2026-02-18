@@ -50,6 +50,7 @@ INTENTS = [
     "FAN_OFF",
     "FAN_UP",
     "FAN_DOWN",
+    "FAN_SET",
     "CURTAIN_OPEN",
     "CURTAIN_CLOSE",
     "SPEAKER_ON",
@@ -97,6 +98,7 @@ INTENT_TO_COMMAND: dict[str, tuple[str, str]] = {
     "FAN_OFF": ("fan", "off"),
     "FAN_UP": ("fan", "up"),
     "FAN_DOWN": ("fan", "down"),
+    "FAN_SET": ("fan", "set"),
     "CURTAIN_OPEN": ("curtain", "on"),
     "CURTAIN_CLOSE": ("curtain", "off"),
     "SPEAKER_ON": ("speaker", "on"),
@@ -123,22 +125,23 @@ INTENT_TO_COMMAND: dict[str, tuple[str, str]] = {
 # device_type keywords
 DEVICE_TYPE_KEYWORDS: dict[str, list[str]] = {
     "light": ["불", "조명", "등", "라이트", "전등", "밝", "어두"],
-    "ac": ["에어컨", "냉방", "에어콘", "시원", "덥", "더워"],
-    "thermostat": ["보일러", "난방", "히터", "온도", "춥", "추워", "따뜻"],
-    "tv": ["TV", "tv", "티비", "텔레비전", "시끄럽", "시끄러"],
+    "ac": ["에어컨", "냉방", "에어콘", "냉방기", "시원", "덥", "더워", "쾌적", "땀"],
+    "thermostat": ["보일러", "난방", "히터", "온도", "춥", "추워", "추운", "따뜻"],
+    "tv": ["TV", "tv", "티비", "텔레비전", "시끄럽", "시끄러", "채널", "조용"],
     "fan": ["선풍기", "팬", "바람"],
-    "speaker": ["스피커", "블루투스", "음악", "노래", "볼륨"],
-    "curtain": ["커튼", "블라인드", "환기"],
-    "humidifier": ["가습기", "건조"],
-    "robot_vacuum": ["청소기", "로봇", "먼지", "바닥", "치워"],
+    "speaker": ["스피커", "블루투스", "음악", "노래", "볼륨", "배경음"],
+    "curtain": ["커튼", "블라인드", "환기", "숨이", "냄새"],
+    "humidifier": ["가습기", "건조", "코가", "칼칼"],
+    "robot_vacuum": ["청소기", "로봇", "먼지", "바닥", "치워", "청소"],
     "door_lock": ["도어락", "현관문", "잠금", "외출", "문"],
 }
 
 # action keywords
-ON_KEYWORDS = ["켜", "틀어", "틀", "시작", "돌려", "돌리", "밝혀"]
-OFF_KEYWORDS = ["꺼", "끄", "닫아", "닫", "멈춰", "멈추", "정지"]
-UP_KEYWORDS = ["올려", "올리", "높여", "높이", "크게", "키워", "세게", "밝게"]
-DOWN_KEYWORDS = ["낮춰", "낮추", "줄여", "줄이", "내려", "내리", "작게", "어둡게"]
+ON_KEYWORDS = ["켜", "틀어", "틀", "시작", "밝혀", "가동"]
+START_KEYWORDS = ["돌려", "돌리"]
+OFF_KEYWORDS = ["꺼", "끄", "닫아", "닫", "멈춰", "멈추", "정지", "오프", "끄기"]
+UP_KEYWORDS = ["올려", "올리", "높여", "높이", "크게", "키워", "세게", "밝게", "따뜻하게", "따뜻", "강풍", "최대"]
+DOWN_KEYWORDS = ["낮춰", "낮추", "줄여", "줄이", "내려", "내리", "작게", "어둡게", "반으로"]
 SET_KEYWORDS = ["설정", "맞춰", "맞추"]
 LOCK_KEYWORDS = ["잠가", "잠그", "잠궈", "잠갔"]
 UNLOCK_KEYWORDS = ["풀어"]
@@ -163,13 +166,30 @@ CONTEXT_INTENTS: dict[str, str] = {
     "무드": "LIGHT_ON",
     "노래": "SPEAKER_ON",
     "음악": "SPEAKER_ON",
-    "소리": "SPEAKER_DOWN",
+    "소리": "TV_UP",
     "바람": "FAN_ON",
     "세게": "FAN_UP",
     "외출": "LOCK",
     "잠갔": "LOCK",
+    "나가": "LOCK",
     "볼": "TV_ON",
     "습도": "HUMIDIFIER_SET",
+    "부셔": "LIGHT_DOWN",
+    "눈부": "LIGHT_DOWN",
+    "땀": "AC_ON",
+    "쾌적": "AC_ON",
+    "코가": "HUMIDIFIER_ON",
+    "칼칼": "HUMIDIFIER_ON",
+    "숨이": "CURTAIN_OPEN",
+    "냄새": "CURTAIN_OPEN",
+    "조용": "TV_DOWN",
+    "청소": "VACUUM_START",
+    "배경음": "SPEAKER_ON",
+    "강풍": "AC_UP",
+    "최대": "SPEAKER_UP",
+    "반으로": "LIGHT_DOWN",
+    "채널": "TV_UP",
+    "추운": "HEATER_ON",
 }
 
 LOCATION_ALIASES: dict[str, str] = {
@@ -181,6 +201,11 @@ LOCATION_ALIASES: dict[str, str] = {
     "화장실": "화장실",
     "욕실": "화장실",
     "현관": "현관",
+    "방": "침실",
+}
+
+LOCATION_FALSE_POSITIVES: dict[str, list[str]] = {
+    "방": ["냉방", "난방"],
 }
 
 
@@ -202,11 +227,28 @@ class KeywordIntentClassifier:
         text = text.strip()
         slots: dict[str, Any] = {}
 
+        # Handle correction pattern: "X 아니 Y" → keep device from X, action from Y
+        correction_idx = text.find("아니")
+        original_text = text
+        corrected_part = None
+        if correction_idx > 0:
+            corrected_part = text[correction_idx + 2:].strip()
+            if not corrected_part:
+                return "UNKNOWN", {}
+
         # Extract location
         for kw, loc in LOCATION_ALIASES.items():
             if kw in text:
+                # Check for false positives (e.g. "방" inside "냉방")
+                if kw in LOCATION_FALSE_POSITIVES:
+                    if any(fp in text for fp in LOCATION_FALSE_POSITIVES[kw]):
+                        continue
                 slots["location"] = loc
                 break
+
+        # Detect unknown locations (e.g. "2층", "3층") → mark as unknown
+        if "location" not in slots and re.search(r"\d+층", text):
+            slots["location"] = "__unknown__"
 
         # Extract device type (check more specific device keywords first)
         detected_type = None
@@ -225,34 +267,46 @@ class KeywordIntentClassifier:
             if detected_type:
                 break
 
-        # Extract value
+        # Extract value (exclude floor numbers like "2층")
         numbers = self._tokenizer.extract_numbers(text)
+        if numbers and re.search(r"\d+층", text):
+            # Don't treat floor numbers as values
+            numbers = []
         if numbers:
             slots["value"] = numbers[0]
 
-        # Determine action
+        # Determine action (use corrected_part for action if correction pattern detected)
+        action_text = corrected_part if corrected_part else text
         action_type = None
-        if any(kw in text for kw in SET_KEYWORDS) or (numbers and detected_type) or ("으로" in text and numbers):
+        if any(kw in action_text for kw in SET_KEYWORDS) or (numbers and detected_type) or ("으로" in action_text and numbers) or re.search(r"\d+\s*도", action_text):
             action_type = "set"
-        elif any(kw in text for kw in LOCK_KEYWORDS):
+        elif any(kw in action_text for kw in LOCK_KEYWORDS):
             action_type = "lock"
-        elif any(kw in text for kw in UNLOCK_KEYWORDS):
+        elif any(kw in action_text for kw in UNLOCK_KEYWORDS):
             action_type = "unlock"
-        elif detected_type == "door_lock" and any(kw in text for kw in OPEN_KEYWORDS):
+        elif detected_type == "door_lock" and any(kw in action_text for kw in OPEN_KEYWORDS):
             action_type = "unlock"
-        elif detected_type == "curtain" and any(kw in text for kw in OPEN_KEYWORDS):
+        elif detected_type == "curtain" and any(kw in action_text for kw in OPEN_KEYWORDS):
             action_type = "open"
-        elif detected_type == "curtain" and any(kw in text for kw in CLOSE_KEYWORDS):
+        elif detected_type == "curtain" and any(kw in action_text for kw in CLOSE_KEYWORDS):
             action_type = "close"
-        elif any(kw in text for kw in UP_KEYWORDS):
+        elif any(kw in action_text for kw in UP_KEYWORDS):
             action_type = "up"
-        elif any(kw in text for kw in DOWN_KEYWORDS):
+        elif any(kw in action_text for kw in DOWN_KEYWORDS):
             action_type = "down"
-        elif any(kw in text for kw in ON_KEYWORDS):
+        elif any(kw in action_text for kw in ON_KEYWORDS):
             action_type = "on"
-        elif any(kw in text for kw in OFF_KEYWORDS):
+        elif any(kw in action_text for kw in START_KEYWORDS):
+            # "돌려" → start for vacuum, up for TV (channel), on for others
+            if detected_type == "robot_vacuum":
+                action_type = "start"
+            elif detected_type == "tv":
+                action_type = "up"
+            else:
+                action_type = "on"
+        elif any(kw in action_text for kw in OFF_KEYWORDS):
             action_type = "off"
-        elif any(kw in text for kw in OPEN_KEYWORDS):
+        elif any(kw in action_text for kw in OPEN_KEYWORDS):
             action_type = "on"
 
         # Context override: "너무 밝아" → down not up
@@ -271,6 +325,14 @@ class KeywordIntentClassifier:
         # "따뜻하게" → thermostat up
         if detected_type == "thermostat" and "따뜻" in text:
             action_type = "up"
+
+        # "추운데 온도 좀" → thermostat up (not down)
+        # But only override if there's an explicit "온도" reference (not just "춥다" alone)
+        if detected_type == "thermostat" and any(k in text for k in ["추", "추운", "춥"]):
+            if "온도" in text and action_type in (None, "down"):
+                action_type = "up"
+            elif action_type is None:
+                action_type = "on"
 
         # "TV 소리 크게" → tv up
         if detected_type == "tv" and "크게" in text:
@@ -291,13 +353,25 @@ class KeywordIntentClassifier:
         if detected_type == "ac" and ("세게" in text or ("세" in text and "강" in text)):
             action_type = "down"
 
+        # Handle "온도 좀" → down (implied lower), unless "추" → up
+        if detected_type in ("ac", "thermostat") and action_type is None:
+            if "온도" in text and "좀" in text:
+                if any(kw in text for kw in ["추", "추운", "춥"]):
+                    action_type = "up"
+                else:
+                    action_type = "down"
+
         # Build intent string
         if detected_type and action_type:
             intent = self._build_intent(detected_type, action_type)
         elif action_type and not detected_type:
-            # Try context hints first
+            # Try context hints to find device type, but keep our action_type
             ctx_intent = self._try_context(text, action_type)
-            if ctx_intent != "UNKNOWN":
+            if ctx_intent != "UNKNOWN" and ctx_intent in INTENT_TO_COMMAND:
+                ctx_dtype, ctx_action = INTENT_TO_COMMAND[ctx_intent]
+                # Use context's device type but preserve our keyword-determined action
+                intent = self._build_intent(ctx_dtype, action_type)
+            elif ctx_intent != "UNKNOWN":
                 intent = ctx_intent
             else:
                 # "다 꺼줘" → default to light
@@ -410,6 +484,19 @@ class IntentEngine(BaseEngine):
 
         text = text.strip()
 
+        # Edge case: single word with no action → not actionable
+        if len(text.split()) <= 1 and len(text) <= 2:
+            return CommandResult(
+                device_id=None, action=None, confidence=0.0, engine_name=self.name
+            )
+
+        # Edge case: pronoun only references ("그거 꺼줘") → suppress
+        pronouns = ["그거", "이거", "저거", "그것", "이것", "저것"]
+        if any(p in text for p in pronouns):
+            return CommandResult(
+                device_id=None, action=None, confidence=0.0, engine_name=self.name
+            )
+
         # Classify intent + extract slots
         intent, slots = self._classifier.classify(text)
 
@@ -431,6 +518,12 @@ class IntentEngine(BaseEngine):
         device = self._find_device(device_type, location, text)
 
         if device is None:
+            # If location was specified but no device found → location mismatch,
+            # suppress entirely (user asked for a device that doesn't exist there)
+            if location:
+                return CommandResult(
+                    device_id=None, action=None, confidence=0.0, engine_name=self.name
+                )
             return CommandResult(
                 device_id=None,
                 action=action,
@@ -482,6 +575,12 @@ class IntentEngine(BaseEngine):
             for c in candidates:
                 if c.location == location:
                     return c
+            # Centralized device: if only one exists, return it regardless of location
+            # (e.g., thermostat controls entire house)
+            if len(candidates) == 1:
+                return candidates[0]
+            # Location specified but no device at that location → not found
+            return None
 
         return candidates[0]
 
